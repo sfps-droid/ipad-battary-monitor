@@ -36,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def load_config(path=None):
     """讀 config.json（學校名稱、分車、門檻），並設定下面會用到的全域值。"""
     global CFG, TPE, LOW, CRITICAL, NIGHT_FULL, STALE_HOURS, SOFT_STALE_HOURS, HISTORY_DAYS, NIGHT_START, NIGHT_END, CARTS, OTHER
+    global USE_MIN_DROP, IDLE_DAYS, USAGE_DAYS
     CFG = json.load(open(path or os.path.join(ROOT, "config.json"), encoding="utf-8"))
     th = CFG.get("thresholds", {})
     LOW = th.get("low", 50)                  # 低於這個百分比 → 需要追蹤
@@ -43,7 +44,10 @@ def load_config(path=None):
     NIGHT_FULL = th.get("nightFull", 80)     # 半夜還在充電車裡，電量應該要超過這個值
     SOFT_STALE_HOURS = th.get("softStaleHours", 72)   # 超過這麼久沒回報電量 → 畫面淡色提醒（還沒到失聯）
     STALE_HOURS = th.get("staleHours", 120)   # 超過這麼久沒回報（5 天，撐得過週末與連假）→ 失聯
+    USE_MIN_DROP = th.get("useMinDrop", 5)    # 單段連續耗電達這個百分比以上 → 判定有拿出來使用
+    IDLE_DAYS = th.get("idleDays", 14)        # 超過這麼多天沒使用 → 判定為長期閒置
     HISTORY_DAYS = CFG.get("historyDays", 14)
+    USAGE_DAYS = CFG.get("usageDays", 30)     # 保留最近幾天的使用日期紀錄（用於統計使用天數）
     TPE = dt.timezone(dt.timedelta(hours=CFG.get("utcOffsetHours", 8)))  # 學校所在時區
     hm = lambda s: tuple(int(x) for x in s.split(":"))
     NIGHT_START = hm(CFG.get("night", {}).get("start", "00:00"))
@@ -195,6 +199,138 @@ def thin_history(hist):
     return (list(old.values()) + recent)[-HISTORY_MAX:]
 
 
+def detect_usage_sessions(hist, min_drop=5, max_gap_hours=4.0, flat_timeout_hours=1.5):
+    """從電量歷史推算有效使用區段（單段連續耗電 >= min_drop%）。
+
+    避開充電車 100%↔99% 涓流波動，也不把關機數天後的自然掉電算成連續使用。
+    """
+    pts = []
+    for p in hist:
+        t = parse_time(p[0])
+        if t is not None and p[1] is not None:
+            pts.append((t, p[1]))
+    if len(pts) < 2:
+        return []
+
+    sessions = []
+    cur = None
+
+    def flush():
+        nonlocal cur
+        if cur and (cur["start_bat"] - cur["min_bat"]) >= min_drop:
+            mins = max(1, int(round((cur["active_end"] - cur["start"]).total_seconds() / 60)))
+            sessions.append({
+                "start": cur["start"],
+                "end": cur["active_end"],
+                "drop": cur["start_bat"] - cur["min_bat"],
+                "minutes": mins,
+            })
+        cur = None
+
+    for (t1, b1), (t2, b2) in zip(pts, pts[1:]):
+        gap_h = (t2 - t1).total_seconds() / 3600
+        if gap_h <= 0 or gap_h > max_gap_hours:
+            flush()
+            continue
+        if b2 < b1:
+            if cur is None:
+                cur = {"start": t1, "active_end": t2, "start_bat": b1, "min_bat": b2}
+            else:
+                cur["active_end"] = t2
+                cur["min_bat"] = min(cur["min_bat"], b2)
+        elif cur is not None:
+            if b2 >= cur["min_bat"] + 2:
+                flush()  # 電量回升（開始充電），結束此段使用
+            elif (t2 - cur["active_end"]).total_seconds() > flat_timeout_hours * 3600:
+                flush()  # 持平太久，視為已停用
+    flush()
+    return sessions
+
+
+def overlap_minutes(start: dt.datetime, end: dt.datetime, win_start: dt.datetime, win_end: dt.datetime) -> int:
+    """計算區間 [start, end] 與 [win_start, win_end] 的重疊分鐘數。"""
+    s, e = max(start, win_start), min(end, win_end)
+    return max(0, int(round((e - s).total_seconds() / 60))) if e > s else 0
+
+
+def compute_usage(hist, prev_dev, now, is_stale, contact):
+    """由電量歷史與上一輪累計紀錄，推算最後使用時間、閒置天數、使用時長與使用天數。"""
+    sessions = detect_usage_sessions(hist, min_drop=USE_MIN_DROP)
+
+    local_now = now.astimezone(TPE)
+    today_date = local_now.date()
+    today_start = dt.datetime.combine(today_date, dt.time(0, 0), tzinfo=TPE).astimezone(UTC)
+    seven_days_ago = now - dt.timedelta(days=7)
+    usage_cutoff_date = today_date - dt.timedelta(days=USAGE_DAYS - 1)
+    week_cutoff_date = today_date - dt.timedelta(days=6)
+
+    # 合併上一輪保留的使用日期（最多保留 USAGE_DAYS 天），確保超過 historyDays 仍可統計月使用天數
+    used_dates = set()
+    for ds in prev_dev.get("usedDates") or []:
+        try:
+            d = dt.date.fromisoformat(ds)
+            if usage_cutoff_date <= d <= today_date:
+                used_dates.add(ds)
+        except (ValueError, TypeError):
+            pass
+
+    today_min = 0
+    recent_7d_min = 0
+    latest_session_end = None
+    for s in sessions:
+        if latest_session_end is None or s["end"] > latest_session_end:
+            latest_session_end = s["end"]
+        d_start = s["start"].astimezone(TPE).date()
+        d_end = s["end"].astimezone(TPE).date()
+        for d in (d_start, d_end):
+            if usage_cutoff_date <= d <= today_date:
+                used_dates.add(d.isoformat())
+        today_min += overlap_minutes(s["start"], s["end"], today_start, now)
+        recent_7d_min += overlap_minutes(s["start"], s["end"], seven_days_ago, now)
+
+    prev_last_used = parse_time(prev_dev.get("lastUsedAt"))
+    candidates = [t for t in (prev_last_used, latest_session_end) if t is not None]
+    last_used = max(candidates) if candidates else None
+
+    tracking_since = parse_time(prev_dev.get("usageTrackingSince"))
+    if tracking_since is None:
+        tracking_since = parse_time(hist[0][0]) if hist else now
+
+    idle_days = None
+    if last_used is not None:
+        idle_days = max(0, (today_date - last_used.astimezone(TPE).date()).days)
+
+    tracked_days = max(0, (today_date - tracking_since.astimezone(TPE).date()).days)
+    contact_idle_days = max(0, (today_date - contact.astimezone(TPE).date()).days) if contact else None
+
+    if idle_days is not None:
+        if idle_days < IDLE_DAYS:
+            idle_status = "active"
+        else:
+            idle_status = "idle_offline" if is_stale else "idle_charging"
+    else:
+        if is_stale and (contact_idle_days is None or contact_idle_days >= IDLE_DAYS):
+            idle_status = "idle_offline"
+        elif tracked_days >= IDLE_DAYS:
+            idle_status = "idle_offline" if is_stale else "idle_charging"
+        else:
+            idle_status = "unknown"
+
+    sorted_dates = sorted(used_dates)
+    used_days_7d = sum(1 for ds in sorted_dates if dt.date.fromisoformat(ds) >= week_cutoff_date)
+    return {
+        "lastUsedAt": iso(last_used),
+        "idleDays": idle_days,
+        "idleStatus": idle_status,
+        "todayUsageMin": today_min,
+        "recentUsageMin7d": recent_7d_min,
+        "usedDays7d": used_days_7d,
+        "usedDays30d": len(sorted_dates),
+        "usedDates": sorted_dates,
+        "usageTrackingSince": iso(tracking_since),
+    }
+
+
 def build(devs, prev, now):
     prev_by_id = {str(d["id"]): d for d in prev.get("devices", [])}
     cutoff = now - dt.timedelta(days=HISTORY_DAYS)
@@ -209,7 +345,8 @@ def build(devs, prev, now):
         rep = parse_time(g.get("lastInventoryUpdateDate"))
         contact = parse_time(g.get("lastContactDate"))
 
-        hist = [list(p) for p in prev_by_id.get(did, {}).get("history", [])]
+        prev_dev = prev_by_id.get(did, {})
+        hist = [list(p) for p in prev_dev.get("history", [])]
         if rep and bat is not None and all(p[0] != iso(rep) for p in hist):
             hist.append([iso(rep), bat])
         # 依時間排好：Jamf 偶爾會把「回報時間」倒回比較舊的一筆，不排序的話最新一筆會算錯
@@ -248,11 +385,13 @@ def build(devs, prev, now):
         if len(hist) >= 2 and rep and hist[-1][0] == iso(rep):
             trend = hist[-1][1] - hist[-2][1]
 
+        usage = compute_usage(hist, prev_dev, now, "stale" in flags, contact)
         out.append({
             "id": did, "name": name, "user": user, "cart": cart, "cartLabel": cart_label,
             "kind": kind, "slot": slot, "model": h.get("model") or "", "battery": bat,
             "reportedAt": iso(rep), "contactAt": iso(contact), "trend": trend,
             "flags": flags, "nightOf": night_of, "history": hist,
+            **usage,
         })
     return out
 
@@ -263,6 +402,10 @@ def summarize(devices):
         s[f] = sum(1 for d in devices if f in d["flags"])
     s["needCheck"] = sum(1 for d in devices if d["kind"] == "student" and "stale" not in d["flags"] and
                          any(f in d["flags"] for f in ("critical", "low", "night", "persist")))
+    s["activeToday"] = sum(1 for d in devices if d.get("todayUsageMin", 0) > 0)
+    s["active7d"] = sum(1 for d in devices if d.get("usedDays7d", 0) > 0)
+    s["idleCharging"] = sum(1 for d in devices if d.get("idleStatus") == "idle_charging")
+    s["idleOffline"] = sum(1 for d in devices if d.get("idleStatus") == "idle_offline")
     return s
 
 
@@ -383,6 +526,7 @@ def main():
         "generatedAt": iso(now),
         "school": CFG.get("school", {}),
         "thresholds": {"low": LOW, "critical": CRITICAL, "nightFull": NIGHT_FULL, "staleHours": STALE_HOURS, "softStaleHours": SOFT_STALE_HOURS,
+                       "useMinDrop": USE_MIN_DROP, "idleDays": IDLE_DAYS,
                        "nightStart": "%02d:%02d" % NIGHT_START, "nightEnd": "%02d:%02d" % NIGHT_END},
         "carts": [label for _, label, _ in CARTS] + [OTHER],
         # 詳情窗「到 Jamf 排查」按鈕用：只放主機網址（登入仍需網管自己輸入帳密），不放任何帳密
