@@ -142,11 +142,13 @@ def iso(t):
 
 def classify(username: str, name: str):
     for key in (username, name):
-        key = (key or "").upper()
+        key = (key or "").strip().upper()
         for prefix, label, kind in CARTS:
-            if re.search(rf"(^|[-_]){re.escape(prefix)}[-_]", key):
-                m = re.search(r"-(\d+)\s*$", key)
-                return prefix, label, kind, (int(m.group(1)) if m else None)
+            # 比對結尾的「組別＋格號」（例：sfps-S-A01、sfps-T-A30、A01、A-01），
+            # 避免中間的 -S-（學生）或 -T-（教師）被誤判成 S 組或 T 組
+            m = re.search(rf"(^|[-_]){re.escape(prefix)}[-_]?(\d+)\s*$", key)
+            if m:
+                return prefix, label, kind, int(m.group(2))
     return "OTHER", OTHER, "other", None
 
 
