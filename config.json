@@ -1,8 +1,8 @@
 {
-  "_說明": "其他學校要改成自己的版本，只要改這個檔。改完推上 GitHub 就會自動套用。",
+  "_說明": "新北市汐止區秀峰國小 iPad 電量監控站設定檔。修改後推上 GitHub 就會自動套用。",
   "school": {
-    "shortName": "石門國小",
-    "fullName": "桃園市龍潭區石門國民小學",
+    "shortName": "秀峰國小",
+    "fullName": "新北市汐止區秀峰國民小學",
     "team": "資訊組"
   },
   "thresholds": {
@@ -18,18 +18,28 @@
   },
   "utcOffsetHours": 8,
   "historyDays": 14,
-  "_carts說明": "依 Jamf「使用者名稱」或「裝置名稱」裡的代號分車。prefix 要出現在名稱開頭或前後有 - _，例如 STU3-12、SMES-STU3-12；最後一段數字會當成車上的格號。kind：student 會列入待檢查與推播，teacher 只顯示。",
+  "_carts說明": "依 Jamf 使用者名稱或裝置名稱結尾的組別＋格號分車（例：sfps-S-A01、sfps-T-A30 皆分到 A 組；N、O、T 為靈活調控組）。",
   "carts": [
-    { "prefix": "STU1", "label": "1、2 年級車", "kind": "student" },
-    { "prefix": "STU3", "label": "3 年級車", "kind": "student" },
-    { "prefix": "STU4", "label": "4 年級車", "kind": "student" },
-    { "prefix": "STU5", "label": "5 年級車", "kind": "student" },
-    { "prefix": "STU6", "label": "6 年級車", "kind": "student" },
-    { "prefix": "STU7", "label": "第七車（2024 新增）", "kind": "student" },
-    { "prefix": "ENG1", "label": "英文 1 車", "kind": "student" },
-    { "prefix": "ENG2", "label": "英文 2 車", "kind": "student" },
-    { "prefix": "ENG3", "label": "英文 3 車", "kind": "student" },
-    { "prefix": "TEA", "label": "老師機", "kind": "teacher" }
+    { "prefix": "A", "label": "A 組", "kind": "student" },
+    { "prefix": "B", "label": "B 組", "kind": "student" },
+    { "prefix": "C", "label": "C 組", "kind": "student" },
+    { "prefix": "D", "label": "D 組", "kind": "student" },
+    { "prefix": "E", "label": "E 組", "kind": "student" },
+    { "prefix": "F", "label": "F 組", "kind": "student" },
+    { "prefix": "G", "label": "G 組", "kind": "student" },
+    { "prefix": "H", "label": "H 組", "kind": "student" },
+    { "prefix": "I", "label": "I 組", "kind": "student" },
+    { "prefix": "J", "label": "J 組", "kind": "student" },
+    { "prefix": "K", "label": "K 組", "kind": "student" },
+    { "prefix": "L", "label": "L 組", "kind": "student" },
+    { "prefix": "M", "label": "M 組", "kind": "student" },
+    { "prefix": "N", "label": "N 組（靈活調控）", "kind": "student" },
+    { "prefix": "O", "label": "O 組（靈活調控）", "kind": "student" },
+    { "prefix": "P", "label": "P 組", "kind": "student" },
+    { "prefix": "Q", "label": "Q 組", "kind": "student" },
+    { "prefix": "R", "label": "R 組", "kind": "student" },
+    { "prefix": "S", "label": "S 組", "kind": "student" },
+    { "prefix": "T", "label": "T 組（靈活調控）", "kind": "student" }
   ],
   "otherLabel": "其他"
 }
